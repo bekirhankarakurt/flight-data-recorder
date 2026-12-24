@@ -10,6 +10,7 @@
 #include "fdr/fd.hpp"
 #include "fdr/record.hpp"
 #include "fdr/recovery.hpp"
+#include "fdr/retention.hpp"
 
 namespace fdr {
 
@@ -28,6 +29,10 @@ struct WriterConfig {
   std::uint32_t batch_records = 64;
   std::chrono::milliseconds interval{100};
   bool preallocate = true;
+  // Off by default. When set, the oldest completed segments are deleted; the
+  // segment being written never is. A size limit must hold at least two
+  // segments. Checked on the first append and whenever a segment is started.
+  RetentionLimits retention;
 };
 
 constexpr std::uint64_t kMinSegmentBytes = 4096;
@@ -37,6 +42,9 @@ struct WriterStats {
   std::uint64_t bytes = 0;
   std::uint64_t syncs = 0;
   std::uint64_t segments_created = 0;
+  std::uint64_t segments_removed = 0;    // by retention
+  std::uint64_t bytes_removed = 0;       // by retention
+  std::uint64_t retention_failures = 0;  // segments retention could not remove
 };
 
 // Append-only recorder. Opening a directory first runs crash recovery, then
@@ -72,12 +80,16 @@ class Writer {
   void resume_segment(const SegmentReport& segment);
   void finalize_segment();
   void apply_sync_policy();
+  void enforce_retention();
 
   WriterConfig config_;
   RecoveryReport recovery_;
   WriterStats stats_;
+  SegmentRetention retention_;
+  bool retention_due_ = false;
   UniqueFd fd_;
   std::filesystem::path segment_path_;
+  std::uint64_t segment_base_us_ = 0;
   std::uint32_t next_sequence_ = 1;
   std::uint64_t offset_ = 0;
   std::uint64_t last_timestamp_us_ = 0;
