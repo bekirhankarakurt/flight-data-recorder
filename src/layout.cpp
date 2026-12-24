@@ -85,6 +85,33 @@ std::string format_field(FieldType type, const std::uint8_t* p) {
   return {};
 }
 
+// Parses one "name:type" item and appends it to `layout`.
+void add_field(const std::string& item, const std::string& what, std::set<std::string>& used,
+               PayloadLayout& layout) {
+  const std::size_t colon = item.find(':');
+  if (colon == std::string::npos) {
+    throw std::invalid_argument(what + ": expected name:type, got '" + item + "'");
+  }
+  const std::string name = item.substr(0, colon);
+  const std::string type = item.substr(colon + 1);
+  if (!valid_name(name)) {
+    throw std::invalid_argument(what + ": invalid field name '" + name + "'");
+  }
+  if (!used.insert(name).second) {
+    throw std::invalid_argument(what + ": field name '" + name + "' is reserved or repeated");
+  }
+  const auto* const info = std::find_if(kTypes.begin(), kTypes.end(),
+                                        [&type](const TypeInfo& t) { return type == t.name; });
+  if (info == kTypes.end()) {
+    throw std::invalid_argument(what + ": unknown field type '" + type + "'");
+  }
+  layout.fields.push_back({name, info->type, layout.size});
+  layout.size += info->size;
+  if (layout.size > kMaxPayloadSize) {
+    throw std::invalid_argument(what + ": layout is larger than the maximum payload");
+  }
+}
+
 }  // namespace
 
 PayloadLayout parse_layout(const std::string& text, const std::string& what) {
@@ -93,31 +120,8 @@ PayloadLayout parse_layout(const std::string& text, const std::string& what) {
   std::size_t begin = 0;
   while (begin <= text.size()) {
     const std::size_t end = std::min(text.find(',', begin), text.size());
-    const std::string item = text.substr(begin, end - begin);
+    add_field(text.substr(begin, end - begin), what, used, layout);
     begin = end + 1;
-
-    const std::size_t colon = item.find(':');
-    if (colon == std::string::npos) {
-      throw std::invalid_argument(what + ": expected name:type, got '" + item + "'");
-    }
-    const std::string name = item.substr(0, colon);
-    const std::string type = item.substr(colon + 1);
-    if (!valid_name(name)) {
-      throw std::invalid_argument(what + ": invalid field name '" + name + "'");
-    }
-    if (!used.insert(name).second) {
-      throw std::invalid_argument(what + ": field name '" + name + "' is reserved or repeated");
-    }
-    const auto* const info = std::find_if(kTypes.begin(), kTypes.end(),
-                                          [&type](const TypeInfo& t) { return type == t.name; });
-    if (info == kTypes.end()) {
-      throw std::invalid_argument(what + ": unknown field type '" + type + "'");
-    }
-    layout.fields.push_back({name, info->type, layout.size});
-    layout.size += info->size;
-    if (layout.size > kMaxPayloadSize) {
-      throw std::invalid_argument(what + ": layout is larger than the maximum payload");
-    }
   }
   return layout;
 }
