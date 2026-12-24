@@ -17,6 +17,7 @@
 #include <thread>
 #include <vector>
 
+#include "fdr/layout.hpp"
 #include "fdr/reader.hpp"
 #include "fdr/recovery.hpp"
 #include "fdr/replay.hpp"
@@ -69,6 +70,9 @@ export / replay options:
                        relative to the first record
   --channel N          only this channel
   -o FILE              export: write to FILE instead of stdout
+  --decode LAYOUT      export: typed columns instead of payload_hex, given as
+                       name:type,... (needs --channel); types are little-endian
+                       u8 i8 u16 i16 u32 i32 u64 i64 f32 f64
   --speed X|max        replay speed factor (default 1; max = no pacing)
   --udp HOST:PORT      replay: send payloads as UDP datagrams instead of CSV
 )";
@@ -330,7 +334,14 @@ Selection parse_selection(const Args& args, const fdr::Reader& reader) {
 }
 
 int cmd_export(const std::vector<std::string>& argv) {
-  const Args args(argv, {"--from", "--to", "--channel", "-o"}, {});
+  const Args args(argv, {"--from", "--to", "--channel", "-o", "--decode"}, {});
+  std::optional<fdr::PayloadLayout> layout;
+  if (const auto text = args.value("--decode")) {
+    if (!args.value("--channel")) {
+      throw UsageError("--decode needs --channel");
+    }
+    layout = fdr::parse_layout(*text, "--decode");
+  }
   const fdr::Reader reader(args.directory());
   const Selection sel = parse_selection(args, reader);
 
@@ -342,11 +353,22 @@ int cmd_export(const std::vector<std::string>& argv) {
       throw std::runtime_error("cannot open " + *path + " for writing");
     }
   }
-  fdr::CsvSink sink(path ? static_cast<std::ostream&>(file) : std::cout);
+  std::ostream& out = path ? static_cast<std::ostream&>(file) : std::cout;
   fdr::SteadyPacer pacer;
   fdr::ReplayOptions options = sel.options;
   options.speed = 0;
-  const std::size_t n = fdr::replay(reader, sink, options, pacer);
+  std::size_t n = 0;
+  if (layout) {
+    fdr::TypedCsvSink sink(out, *layout);
+    n = fdr::replay(reader, sink, options, pacer);
+    if (sink.mismatched() != 0) {
+      std::cerr << "warning: " << sink.mismatched() << " of " << n << " records are not "
+                << layout->size << " bytes long; their decoded columns are empty\n";
+    }
+  } else {
+    fdr::CsvSink sink(out);
+    n = fdr::replay(reader, sink, options, pacer);
+  }
   if (path) {
     file.flush();
     if (!file) {
