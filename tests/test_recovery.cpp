@@ -156,6 +156,59 @@ TEST(writer_resumes_after_torn_write) {
   CHECK(read_back(dir.path()) == expected);
 }
 
+TEST(writer_never_appends_to_a_segment_shorter_than_its_header) {
+  fdr_test::TempDir dir;
+  // Recovery removes only the final half-created segment, so the short one
+  // before it becomes the last remaining segment.
+  const fs::path short_segment = dir.path() / fdr::segment_file_name(1);
+  std::ofstream(short_segment, std::ios::binary) << "garbage";
+  std::ofstream(dir.path() / fdr::segment_file_name(2), std::ios::binary) << "garbage";
+
+  const auto records = fdr_test::make_records(20, 29);
+  fdr_test::write_all(dir.path(), records);
+  CHECK(read_back(dir.path()) == records);
+  CHECK_EQ(fs::file_size(short_segment), std::uintmax_t{7});
+  const auto report = fdr::recover(dir.path(), false);
+  CHECK_EQ(report.segments.size(), std::size_t{2});
+  CHECK(report.segments.back().header_ok);
+}
+
+TEST(writer_starts_a_new_segment_after_a_damaged_header) {
+  fdr_test::TempDir dir;
+  auto expected = fdr_test::make_records(10, 30);
+  fdr_test::write_all(dir.path(), expected, 1U << 20);
+  const fs::path damaged = last_segment(dir.path());
+  {
+    std::fstream f(damaged, std::ios::in | std::ios::out | std::ios::binary);
+    f.put('X');
+  }
+  const auto size = fs::file_size(damaged);
+
+  const auto more = fdr_test::make_records(10, 31, 120, expected.back().timestamp_us);
+  fdr_test::write_all(dir.path(), more, 1U << 20);
+  expected.insert(expected.end(), more.begin(), more.end());
+  CHECK(read_back(dir.path()) == expected);
+  CHECK_EQ(fs::file_size(damaged), size);
+  CHECK_EQ(fdr::list_segments(dir.path()).size(), std::size_t{2});
+}
+
+TEST(recovery_leaves_non_canonical_names_alone) {
+  fdr_test::TempDir dir;
+  const std::vector<std::string> names = {"fdr-1.seg", "fdr-99.seg", "fdr-0000100.seg"};
+  for (const auto& name : names) {
+    std::ofstream(dir.path() / name, std::ios::binary) << std::string(64, 'x');
+  }
+  CHECK_EQ(fdr::recover(dir.path(), true).removed_segments, std::size_t{0});
+
+  const auto records = fdr_test::make_records(20, 32);
+  fdr_test::write_all(dir.path(), records);
+  CHECK(read_back(dir.path()) == records);
+  CHECK(fs::exists(dir.path() / fdr::segment_file_name(1)));
+  for (const auto& name : names) {
+    CHECK_EQ(fs::file_size(dir.path() / name), std::uintmax_t{64});
+  }
+}
+
 TEST(truncated_first_segment_header_keeps_later_segments) {
   fdr_test::TempDir dir;
   const auto records = fdr_test::make_records(300, 28);
