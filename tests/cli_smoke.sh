@@ -22,6 +22,25 @@ rows=$("$fdr" export "$rec" --from +1s --to +1.02s | wc -l)
 "$fdr" export "$rec" --channel 1 -o "$work/ch1.csv" | grep -q 'exported 1000 records' \
   || fail "export channel filter"
 
+"$fdr" export "$rec" --channel 1 --decode lat:i32,lon:i32,alt:i32 -o "$work/gps.csv" 2>"$work/gps.err" \
+  | grep -q 'exported 1000 records' || fail "typed export"
+[ ! -s "$work/gps.err" ] || fail "typed export warned about matching records"
+[ "$(head -1 "$work/gps.csv")" = timestamp_us,channel,length,lat,lon,alt ] || fail "typed header"
+sed -n 2p "$work/gps.csv" | grep -Eq '^1700000000005000,1,12,39900000[0-4],32600000[0-4],1000000$' \
+  || fail "typed values"
+"$fdr" export "$rec" --channel 1 --decode lat:i32 2>&1 >/dev/null \
+  | grep -q '^warning: 1000 of 1000 records are not 4 bytes long' || fail "layout mismatch warning"
+for bad in "--decode a:u8" "--channel 1 --decode a:u9" "--channel 1 --decode a:u8,a:u8" \
+  "--channel 1 --decode"; do
+  set +e
+  # shellcheck disable=SC2086
+  "$fdr" export "$rec" -o "$work/bad.csv" $bad >/dev/null 2>&1
+  status=$?
+  set -e
+  [ "$status" -eq 64 ] || fail "'$bad' gave exit $status instead of 64"
+  [ ! -e "$work/bad.csv" ] || fail "'$bad' created an output file"
+done
+
 "$fdr" replay "$rec" --speed max --to +50ms 2>/dev/null | wc -l | grep -q '^12$' \
   || fail "replay window"
 
