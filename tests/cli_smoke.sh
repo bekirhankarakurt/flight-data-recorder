@@ -44,5 +44,33 @@ set -e
 "$fdr" record "$work/future" --start-us 4000000000000000 --count 5 >/dev/null
 "$fdr" record "$work/future" --count 5 | grep -q '^recorded 5 records' || fail "default start after future data"
 
+# Ring-buffer mode: the oldest segments go, everything else in the directory stays.
+ring=$work/ring
+mkdir "$ring"
+echo keep > "$ring/notes.txt"
+"$fdr" record "$ring" --start-us 1700000000000000 --count 3000 --segment-kib 4 --max-total-kib 16 \
+  > "$work/ring.out" || fail "record with retention"
+grep -Eq '^retention removed [1-9][0-9]* segments \([0-9]+ bytes\), 0 failures$' "$work/ring.out" \
+  || fail "retention summary"
+[ "$(cat "$ring"/fdr-*.seg | wc -c)" -le 16384 ] || fail "size cap exceeded"
+[ ! -e "$ring/fdr-000001.seg" ] || fail "oldest segment still present"
+[ "$(cat "$ring/notes.txt")" = keep ] || fail "unrelated file touched"
+"$fdr" recover "$ring" --dry-run >/dev/null || fail "pruned recording reported damaged"
+"$fdr" export "$ring" | tail -1 | grep -q '^1700000029990000,' || fail "newest record lost"
+"$fdr" record "$ring" --start-us 1700003600000000 --count 1 --segment-kib 4 --max-age-s 60 >/dev/null
+[ "$(ls "$ring"/fdr-*.seg | wc -l)" -eq 1 ] || fail "age cap"
+
+for bad in "--max-total-kib 0" "--max-total-kib -1" "--max-total-kib 1x" "--max-total-kib 7" \
+  "--max-total-kib 18014398509481984" "--max-total-kib 18446744073709551616" \
+  "--max-age-s 0" "--max-age-s -1" "--max-age-s 18446744073710" "--segment-kib 18014398509481988"; do
+  set +e
+  # shellcheck disable=SC2086
+  "$fdr" record "$work/bad" --segment-kib 4 $bad --count 1 >/dev/null 2>&1
+  status=$?
+  set -e
+  [ "$status" -eq 64 ] || fail "'$bad' gave exit $status instead of 64"
+  [ ! -e "$work/bad" ] || fail "'$bad' created a recording"
+done
+
 if "$fdr" nonsense 2>/dev/null; then fail "unknown command accepted"; fi
 echo "cli smoke test passed"
