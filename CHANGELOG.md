@@ -7,6 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 - Segment retention (ring-buffer mode): `record --max-total-kib` and `--max-age-s`, or `WriterConfig::retention`, delete the oldest completed segments. Off by default.
+- Typed CSV columns: `export --channel N --decode name:type,...` decodes a channel's payload into one column per field. The default CSV format is unchanged.
 
 ### Changed
 - `Reader` skips segments that disappear while it is in use instead of failing, so a recording with retention can be read live.

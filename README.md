@@ -118,7 +118,7 @@ All targets compile warning-free with `-Wall -Wextra -Wpedantic -Wshadow -Wconve
 | `record DIR` | `--source sim\|udp`, `--count N`, `--rate HZ`, `--seed N`, `--start-us N`, `--realtime`, `--port N`, `--channel N`, `--idle-ms N`, `--segment-kib N`, `--sync none\|every\|batch\|interval`, `--batch N`, `--interval-ms N`, `--no-prealloc`, `--max-total-kib N`, `--max-age-s N` | Records from the simulator or a UDP feed. Runs crash recovery first, then appends. Ctrl-C finishes cleanly. |
 | `recover DIR` | `--dry-run` | Cuts torn writes and padding; `--dry-run` only reports and exits `2` if damage is found. |
 | `info DIR` | | Totals, time range, per-channel and per-segment summary, corruption count. |
-| `export DIR` | `--from T`, `--to T`, `--channel N`, `-o FILE` | CSV: `timestamp_us,channel,length,payload_hex`. |
+| `export DIR` | `--from T`, `--to T`, `--channel N`, `--decode LAYOUT`, `-o FILE` | CSV: `timestamp_us,channel,length,payload_hex`, or [typed columns](#typed-csv-columns) with `--decode`. |
 | `replay DIR` | `--from T`, `--to T`, `--channel N`, `--speed X\|max`, `--udp HOST:PORT` | Re-emits records with their original spacing divided by `X`; CSV to stdout, or raw payloads as UDP datagrams. |
 
 `T` is an absolute timestamp in microseconds (`1700000001000000`) or an offset from the first record: `+2.5s`, `+300ms`, `+40us`.
@@ -161,8 +161,19 @@ build/fdr record blackbox --source udp --port 47000 --max-total-kib 1048576 --ma
 **Pull one channel into a spreadsheet:**
 
 ```bash
-build/fdr export flight1 --channel 1 -o gps.csv
+build/fdr export flight1 --channel 1 --decode lat:i32,lon:i32,alt_mm:i32 -o gps.csv
 ```
+
+### Typed CSV columns
+
+`export --channel N --decode LAYOUT` replaces `payload_hex` with one column per field. `LAYOUT` is a comma-separated list of `name:type` in payload order.
+
+- **Types:** `u8` `i8` `u16` `i16` `u32` `i32` `u64` `i64` `f32` `f64`, little-endian and packed. Declare padding bytes as fields of their own.
+- **Names** are letters, digits and `_`, do not start with a digit, and must be unique. `timestamp_us`, `channel` and `length` are taken.
+- **Values** are printed raw, without scaling. Floats have enough digits to round-trip; non-finite ones are `nan`, `inf` or `-inf`.
+- **Size mismatch:** the layout must cover the payload exactly. Other records keep their row and `length` but have empty field columns, and a warning on stderr counts them; the exit code stays `0`.
+
+The layout is not stored in the recording, so it works on existing recordings too. Layouts for the simulated channels follow from the table in [Data format](#data-format).
 
 ### Segment retention
 
@@ -253,6 +264,7 @@ ctest --test-dir build --output-on-failure
 | `test_recovery` | Crash snapshots, torn writes, mid-file corruption, half-created segments, resume after repair |
 | `test_fault_injection` | 400 seeded random faults (truncate, overwrite, zero a sector) at random offsets; asserts that exactly the untouched records survive, nothing is fabricated, and recording can continue |
 | `test_retention` | Size and age caps, resuming, unrelated files, symlinks and replaced files left alone, failed deletions, reading and recovering a pruned recording |
+| `test_layout` | Typed CSV columns: layout parsing and malformed layouts, integer and float decoding, payload size mismatches |
 | `test_replay` | Pacing with a fake clock, filters, CSV format, UDP over loopback, simulator determinism |
 | `cli_smoke` | End-to-end run of every command, including exit codes |
 
@@ -294,6 +306,7 @@ cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug -DFDR_SANITIZE=ON && cmake --b
 │   ├── reader.hpp           reader with sparse time index
 │   ├── source.hpp           SimSource, UdpSource
 │   ├── sink.hpp             CsvSink, UdpSink
+│   ├── layout.hpp           payload layouts, typed CSV sink
 │   ├── replay.hpp           paced replay
 │   ├── net.hpp              UDP socket wrappers
 │   └── timearg.hpp          time and integer argument parsing
@@ -315,7 +328,7 @@ cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug -DFDR_SANITIZE=ON && cmake --b
 - [x] Randomised fault-injection tests
 - [ ] Persistent index sidecar for instant open on very large recordings
 - [x] Segment retention (ring-buffer mode with a size or age cap)
-- [ ] Per-channel decoders for CSV export (typed columns)
+- [x] Per-channel decoders for CSV export (typed columns)
 - [ ] Serial / CAN-bus sources
 
 ## License
