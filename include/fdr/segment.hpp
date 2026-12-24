@@ -39,8 +39,8 @@ struct SegmentFile {
   std::filesystem::path path;
 };
 
-// Segment files found in `dir`, ordered by sequence number. A missing
-// directory yields an empty list.
+// Segment files found in `dir`, ordered by sequence number. Only names that
+// segment_file_name() produces count. A missing directory yields an empty list.
 [[nodiscard]] std::vector<SegmentFile> list_segments(const std::filesystem::path& dir);
 
 }  // namespace fdr
