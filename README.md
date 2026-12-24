@@ -118,7 +118,7 @@ All targets compile warning-free with `-Wall -Wextra -Wpedantic -Wshadow -Wconve
 | `record DIR` | `--source sim\|udp`, `--count N`, `--rate HZ`, `--seed N`, `--start-us N`, `--realtime`, `--port N`, `--channel N`, `--idle-ms N`, `--segment-kib N`, `--sync none\|every\|batch\|interval`, `--batch N`, `--interval-ms N`, `--no-prealloc`, `--max-total-kib N`, `--max-age-s N` | Records from the simulator or a UDP feed. Runs crash recovery first, then appends. Ctrl-C finishes cleanly. |
 | `recover DIR` | `--dry-run` | Cuts torn writes and padding; `--dry-run` only reports and exits `2` if damage is found. |
 | `info DIR` | | Totals, time range, per-channel and per-segment summary, corruption count. |
-| `export DIR` | `--from T`, `--to T`, `--channel N`, `--decode LAYOUT`, `-o FILE` | CSV: `timestamp_us,channel,length,payload_hex`, or [typed columns](#typed-csv-columns) with `--decode`. |
+| `export DIR` | `--from T`, `--to T`, `--channel N`, `--decode LAYOUT`, `-o FILE` | CSV: `timestamp_us,channel,length,payload_hex`, or typed columns (see *Typed CSV columns* below) with `--decode`. |
 | `replay DIR` | `--from T`, `--to T`, `--channel N`, `--speed X\|max`, `--udp HOST:PORT` | Re-emits records with their original spacing divided by `X`; CSV to stdout, or raw payloads as UDP datagrams. |
 
 `T` is an absolute timestamp in microseconds (`1700000001000000`) or an offset from the first record: `+2.5s`, `+300ms`, `+40us`.
@@ -173,7 +173,7 @@ build/fdr export flight1 --channel 1 --decode lat:i32,lon:i32,alt_mm:i32 -o gps.
 - **Values** are printed raw, without scaling. Floats have enough digits to round-trip; non-finite ones are `nan`, `inf` or `-inf`.
 - **Size mismatch:** the layout must cover the payload exactly. Other records keep their row and `length` but have empty field columns, and a warning on stderr counts them; the exit code stays `0`.
 
-The layout is not stored in the recording, so it works on existing recordings too. Layouts for the simulated channels follow from the table in [Data format](#data-format).
+The layout is not stored in the recording, so it works on existing recordings too. Layouts for the simulated channels follow from the table under *Data format*.
 
 ### Segment retention
 
