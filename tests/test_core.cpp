@@ -141,7 +141,7 @@ TEST(segment_names_and_listing) {
   CHECK_EQ(fdr::segment_file_name(42), std::string("fdr-000042.seg"));
   fdr_test::TempDir dir;
   for (const char* name : {"fdr-000010.seg", "fdr-000002.seg", "fdr-abc.seg", "fdr-.seg",
-                           "notes.txt", "fdr-000003.seg.bak"}) {
+                           "notes.txt", "fdr-000003.seg.bak", "fdr-11.seg", "fdr-0000012.seg"}) {
     std::ofstream(dir.path() / name) << "x";
   }
   const auto files = fdr::list_segments(dir.path());
