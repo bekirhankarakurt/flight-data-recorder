@@ -17,6 +17,7 @@ struct SegmentReport {
   std::uint64_t skipped_bytes = 0;
   bool header_ok = false;
   bool torn_tail = false;
+  std::uint64_t base_timestamp_us = 0;   // from the header, meaningful when header_ok
   std::uint64_t first_timestamp_us = 0;  // meaningful when records > 0
   std::uint64_t last_timestamp_us = 0;   // meaningful when records > 0
 };
