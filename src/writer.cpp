@@ -57,12 +57,20 @@ Writer::Writer(WriterConfig config)
     has_last_timestamp_ = true;
   }
   if (!recovery_.segments.empty()) {
-    std::for_each(recovery_.segments.begin(), recovery_.segments.end() - 1,
+    // Without a valid header the last segment may not even have room reserved for
+    // one, so it is left as it is and the next append starts a new segment.
+    const SegmentReport& last = recovery_.segments.back();
+    const bool resume = last.header_ok;
+    std::for_each(recovery_.segments.begin(), recovery_.segments.end() - (resume ? 1 : 0),
                   [this](const SegmentReport& s) {
                     retention_.add({s.sequence, s.path, s.valid_end, s.base_timestamp_us,
                                     std::max(s.base_timestamp_us, s.last_timestamp_us)});
                   });
-    resume_segment(recovery_.segments.back());
+    if (resume) {
+      resume_segment(last);
+    } else {
+      next_sequence_ = last.sequence + 1;
+    }
   }
   last_sync_ = std::chrono::steady_clock::now();
 }

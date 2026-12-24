@@ -48,7 +48,8 @@ struct WriterStats {
 };
 
 // Append-only recorder. Opening a directory first runs crash recovery, then
-// resumes in the last segment. Timestamps must be non-decreasing across the
+// resumes in the last segment, or starts a new one if that segment has no valid
+// header. Timestamps must be non-decreasing across the
 // whole recording, including records written by earlier sessions.
 class Writer {
  public:
