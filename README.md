@@ -115,7 +115,7 @@ All targets compile warning-free with `-Wall -Wextra -Wpedantic -Wshadow -Wconve
 
 | Command | Options | What it does |
 |---|---|---|
-| `record DIR` | `--source sim\|udp`, `--count N`, `--rate HZ`, `--seed N`, `--start-us N`, `--realtime`, `--port N`, `--channel N`, `--idle-ms N`, `--segment-kib N`, `--sync none\|every\|batch\|interval`, `--batch N`, `--interval-ms N`, `--no-prealloc` | Records from the simulator or a UDP feed. Runs crash recovery first, then appends. Ctrl-C finishes cleanly. |
+| `record DIR` | `--source sim\|udp`, `--count N`, `--rate HZ`, `--seed N`, `--start-us N`, `--realtime`, `--port N`, `--channel N`, `--idle-ms N`, `--segment-kib N`, `--sync none\|every\|batch\|interval`, `--batch N`, `--interval-ms N`, `--no-prealloc`, `--max-total-kib N`, `--max-age-s N` | Records from the simulator or a UDP feed. Runs crash recovery first, then appends. Ctrl-C finishes cleanly. |
 | `recover DIR` | `--dry-run` | Cuts torn writes and padding; `--dry-run` only reports and exits `2` if damage is found. |
 | `info DIR` | | Totals, time range, per-channel and per-segment summary, corruption count. |
 | `export DIR` | `--from T`, `--to T`, `--channel N`, `-o FILE` | CSV: `timestamp_us,channel,length,payload_hex`. |
@@ -152,11 +152,27 @@ build/fdr record critical --sync every
 build/fdr record bulk --sync interval --interval-ms 1000
 ```
 
+**Ring buffer: keep at most 1 GiB and nothing older than a day** (either limit works on its own):
+
+```bash
+build/fdr record blackbox --source udp --port 47000 --max-total-kib 1048576 --max-age-s 86400
+```
+
 **Pull one channel into a spreadsheet:**
 
 ```bash
 build/fdr export flight1 --channel 1 -o gps.csv
 ```
+
+### Segment retention
+
+By default `fdr` never deletes recorded data. With `--max-total-kib` and/or `--max-age-s`, `record` deletes the oldest completed segments of the recording in `DIR`, **including segments from earlier sessions**, on the first append and whenever a new segment starts.
+
+- **Size** counts completed segments plus the active one at its full `--segment-kib`, and must allow at least two segments. Room is made before a new segment is created.
+- **Age** is record time: a segment expires when its last record is more than `N` seconds older than the newest record. A feed whose timestamps jump far ahead therefore expires older segments. Whole segments are removed, so expired records can stay until the next segment starts.
+- **What can be deleted:** only regular files with the canonical `fdr-NNNNNN.seg` name and a valid header matching that segment, checked again right before deletion. The active segment, symlinks, segments with a damaged header and any other file are left alone and do not count towards the limit. The format has no recording ID, so keep one recording per directory.
+- **Failures** are printed to stderr and counted in the final summary. Recording continues and removal is retried when the next segment starts; until it succeeds the recording can exceed the limit.
+- **Reading:** sequence numbers keep counting up and the remaining segments stay readable. Offsets such as `--from +1s` are relative to the oldest record still present.
 
 ## Architecture
 
@@ -236,6 +252,7 @@ ctest --test-dir build --output-on-failure
 | `test_storage` | Round trips across rotation, resume, sync policies, pre-allocation, time-range queries vs. brute force |
 | `test_recovery` | Crash snapshots, torn writes, mid-file corruption, half-created segments, resume after repair |
 | `test_fault_injection` | 400 seeded random faults (truncate, overwrite, zero a sector) at random offsets; asserts that exactly the untouched records survive, nothing is fabricated, and recording can continue |
+| `test_retention` | Size and age caps, resuming, unrelated files, symlinks and replaced files left alone, failed deletions, reading and recovering a pruned recording |
 | `test_replay` | Pacing with a fake clock, filters, CSV format, UDP over loopback, simulator determinism |
 | `cli_smoke` | End-to-end run of every command, including exit codes |
 
@@ -257,7 +274,7 @@ cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug -DFDR_SANITIZE=ON && cmake --b
 
 **Why is the open segment as large as `--segment-kib`?** It is pre-allocated. Closing the recorder trims it; use `--no-prealloc` to grow files on demand.
 
-**Can I read a recording while it is being written?** Yes. The reader sees the records already written; the zero padding is ignored.
+**Can I read a recording while it is being written?** Yes. The reader sees the records already written; the zero padding is ignored. Segments deleted by retention in the meantime are skipped.
 
 ## Project layout
 
@@ -272,6 +289,7 @@ cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug -DFDR_SANITIZE=ON && cmake --b
 │   ├── fd.hpp               RAII file descriptor, pread/pwrite helpers
 │   ├── scan.hpp             frame scanner with resynchronisation
 │   ├── recovery.hpp         crash recovery / repair
+│   ├── retention.hpp        size and age limits for old segments
 │   ├── writer.hpp           append-only writer, sync policies
 │   ├── reader.hpp           reader with sparse time index
 │   ├── source.hpp           SimSource, UdpSource
@@ -296,7 +314,7 @@ cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug -DFDR_SANITIZE=ON && cmake --b
 - [x] Time-range index, CSV export, paced replay (stdout / UDP)
 - [x] Randomised fault-injection tests
 - [ ] Persistent index sidecar for instant open on very large recordings
-- [ ] Segment retention (ring-buffer mode with a size or age cap)
+- [x] Segment retention (ring-buffer mode with a size or age cap)
 - [ ] Per-channel decoders for CSV export (typed columns)
 - [ ] Serial / CAN-bus sources
 
