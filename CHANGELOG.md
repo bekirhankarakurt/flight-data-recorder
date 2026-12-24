@@ -13,6 +13,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 - `record --segment-kib` rejects values that overflow when converted to bytes.
+- Opening a recording whose last remaining segment has no valid header starts a new segment instead of appending to the damaged one, which could make the first new records unreadable.
+- Only files with the exact segment name (`fdr-000001.seg`) are treated as segments. Similar names such as `fdr-1.seg` are no longer read, truncated or deleted.
 
 ## [1.0.0] - 2026-11-04
 
