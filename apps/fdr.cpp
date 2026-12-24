@@ -7,6 +7,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -55,6 +56,10 @@ record options:
   --batch N            records per sync for 'batch' (default 64)
   --interval-ms N      milliseconds between syncs for 'interval' (default 100)
   --no-prealloc        do not pre-allocate segment files
+  --max-total-kib N    delete the oldest completed segments to keep DIR's
+                       recording within N KiB (at least two segments)
+  --max-age-s N        delete completed segments whose last record is more than
+                       N seconds older than the newest record
 
 recover options:
   --dry-run            report only; exit 2 if damage is found
@@ -161,18 +166,44 @@ std::uint16_t parse_port(const Args& args, const std::string& name) {
   return static_cast<std::uint16_t>(port);
 }
 
+// Reads an option given in a larger unit and converts it, rejecting overflow.
+std::uint64_t scaled_u64(const Args& args, const std::string& name, std::uint64_t fallback,
+                         std::uint64_t scale) {
+  const std::uint64_t value = args.u64(name, fallback);
+  if (value > std::numeric_limits<std::uint64_t>::max() / scale) {
+    throw UsageError(name + " is too large");
+  }
+  return value * scale;
+}
+
+// Like scaled_u64, but the option is off (0) unless given and must be positive.
+std::uint64_t parse_limit(const Args& args, const std::string& name, std::uint64_t scale) {
+  const std::uint64_t limit = scaled_u64(args, name, 0, scale);
+  if (limit == 0 && args.value(name)) {
+    throw UsageError(name + " must be at least 1");
+  }
+  return limit;
+}
+
 int cmd_record(const std::vector<std::string>& argv) {
   const Args args(argv,
                   {"--source", "--count", "--rate", "--seed", "--start-us", "--port", "--channel",
-                   "--idle-ms", "--segment-kib", "--sync", "--batch", "--interval-ms"},
+                   "--idle-ms", "--segment-kib", "--sync", "--batch", "--interval-ms",
+                   "--max-total-kib", "--max-age-s"},
                   {"--realtime", "--no-prealloc"});
   fdr::WriterConfig config;
   config.dir = args.directory();
-  config.segment_bytes = args.u64("--segment-kib", 16384) * 1024;
+  config.segment_bytes = scaled_u64(args, "--segment-kib", 16384, 1024);
   config.sync = parse_sync(args.str("--sync", "batch"));
   config.batch_records = static_cast<std::uint32_t>(args.u64("--batch", 64));
   config.interval = std::chrono::milliseconds(args.u64("--interval-ms", 100));
   config.preallocate = !args.has("--no-prealloc");
+  config.retention.max_bytes = parse_limit(args, "--max-total-kib", 1024);
+  config.retention.max_age_us = parse_limit(args, "--max-age-s", 1000000);
+  if (config.retention.max_bytes != 0 &&
+      config.retention.max_bytes / 2 < config.segment_bytes) {
+    throw UsageError("--max-total-kib must be at least twice --segment-kib");
+  }
 
   fdr::Writer writer(config);
   const std::string kind = args.str("--source", "sim");
@@ -228,6 +259,11 @@ int cmd_record(const std::vector<std::string>& argv) {
   std::cout << "recorded " << count << " records to " << config.dir.string() << " ("
             << writer.stats().segments_created << " new segments, " << writer.stats().bytes
             << " bytes, " << writer.stats().syncs << " syncs)\n";
+  if (config.retention.enabled()) {
+    std::cout << "retention removed " << writer.stats().segments_removed << " segments ("
+              << writer.stats().bytes_removed << " bytes), " << writer.stats().retention_failures
+              << " failures\n";
+  }
   return 0;
 }
 
