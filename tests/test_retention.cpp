@@ -288,6 +288,9 @@ TEST(pruned_recording_recovers_after_a_crash_and_continues) {
 
 TEST(unrelated_files_survive) {
   fdr_test::TempDir dir;
+  // The recording exists first: crash recovery (not retention) would take a tiny
+  // file with the newest segment number for a half-created segment.
+  fdr_test::write_all(dir.path(), steady_records(kPerSegment * 3), kSegmentBytes);
   const std::vector<std::string> names = {"notes.txt",          "fdr-000001.seg.bak",
                                           "fdr-000000.seg",     "fdr-1.seg",
                                           "xfdr-000001.seg",    "fdr-00000a.seg",
@@ -300,7 +303,7 @@ TEST(unrelated_files_survive) {
   fdr_test::write_all(dir.path() / "nested", nested, kSegmentBytes);
 
   fdr::Writer writer(make_config(dir.path(), {2 * kSegmentBytes, 1}));
-  for (const auto& r : steady_records(kPerSegment * 8)) {
+  for (const auto& r : steady_records(kPerSegment * 8, 900000000)) {
     writer.append(r);
   }
   writer.close();
