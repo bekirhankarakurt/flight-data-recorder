@@ -1,12 +1,31 @@
 #include "fdr/reader.hpp"
 
 #include <algorithm>
+#include <optional>
 #include <stdexcept>
+#include <system_error>
 
 #include "fdr/fd.hpp"
 #include "fdr/scan.hpp"
 
 namespace fdr {
+namespace {
+
+// Reads a segment, or returns nothing if it no longer exists: a live recorder
+// with retention limits may delete old segments at any time.
+std::optional<std::vector<std::uint8_t>> read_if_present(const std::filesystem::path& path,
+                                                         std::uint64_t offset) {
+  try {
+    return read_file(path, offset);
+  } catch (const std::system_error& e) {
+    if (e.code() == std::errc::no_such_file_or_directory) {
+      return std::nullopt;
+    }
+    throw;
+  }
+}
+
+}  // namespace
 
 Reader::Reader(const std::filesystem::path& dir, std::size_t index_stride)
     : files_(list_segments(dir)) {
@@ -14,7 +33,11 @@ Reader::Reader(const std::filesystem::path& dir, std::size_t index_stride)
     throw std::invalid_argument("index_stride must be at least 1");
   }
   for (std::size_t s = 0; s < files_.size(); ++s) {
-    const std::vector<std::uint8_t> data = read_file(files_[s].path);
+    const auto contents = read_if_present(files_[s].path, 0);
+    if (!contents) {
+      continue;
+    }
+    const std::vector<std::uint8_t>& data = *contents;
     SegmentSummary seg;
     seg.sequence = files_[s].sequence;
     if (data.size() < kSegmentHeaderSize) {
@@ -65,7 +88,11 @@ std::size_t Reader::query(std::uint64_t from_us, std::uint64_t to_us,
   bool done = false;
   for (std::size_t s = it->segment; s < files_.size() && !done; ++s) {
     const std::uint64_t start = s == it->segment ? it->offset : kSegmentHeaderSize;
-    const std::vector<std::uint8_t> data = read_file(files_[s].path, start);
+    const auto contents = read_if_present(files_[s].path, start);
+    if (!contents) {
+      continue;
+    }
+    const std::vector<std::uint8_t>& data = *contents;
     scan_frames(data.data(), data.size(), 0, [&](const Record& r, std::uint64_t) {
       if (r.timestamp_us > to_us) {
         done = true;
