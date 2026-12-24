@@ -31,6 +31,7 @@ RecoveryReport recover(const std::filesystem::path& dir, bool repair) {
     SegmentHeader header;
     seg.header_ok = decode_segment_header(data.data(), data.size(), header) &&
                     header.sequence == seg.sequence;
+    seg.base_timestamp_us = seg.header_ok ? header.base_timestamp_us : 0;
 
     if (data.size() >= kSegmentHeaderSize) {
       bool first = true;
