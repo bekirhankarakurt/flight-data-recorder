@@ -34,7 +34,8 @@ bool parse_segment_name(const std::string& name, std::uint32_t& sequence) {
                              [](std::uint32_t acc, char c) {
                                return (acc * 10U) + static_cast<std::uint32_t>(c - '0');
                              });
-  return true;
+  // Exactly the name the writer uses: "fdr-1.seg" is somebody else's file.
+  return name == segment_file_name(sequence);
 }
 
 }  // namespace
