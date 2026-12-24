@@ -42,6 +42,7 @@ struct ReadSummary {
 // build an in-memory sparse index (one entry per segment start plus one every
 // `index_stride` records); the index is derived data, never stored, so it can
 // not go stale or corrupt. Reading tolerates damage by resynchronising.
+// Segments deleted by a live recorder's retention limits are skipped.
 class Reader {
  public:
   explicit Reader(const std::filesystem::path& dir, std::size_t index_stride = 64);
