@@ -277,8 +277,8 @@ int cmd_record(const std::vector<std::string>& argv) {
   const auto wall_start = std::chrono::steady_clock::now();
   std::uint64_t first_us = 0;
   std::uint64_t count = 0;
-  fdr::Record record;
   try {
+    fdr::Record record;
     while (g_stop == 0 && (limit == 0 || count < limit) && source->next(record)) {
       if (can_source) {
         record.timestamp_us = clamp.apply(record.timestamp_us);
