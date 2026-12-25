@@ -17,6 +17,7 @@
 #include <thread>
 #include <vector>
 
+#include "fdr/can.hpp"
 #include "fdr/layout.hpp"
 #include "fdr/reader.hpp"
 #include "fdr/recovery.hpp"
@@ -36,22 +37,25 @@ const char kUsage[] =
     R"(usage: fdr <command> [options] DIR
 
 commands:
-  record  DIR   record telemetry into DIR (simulated source or UDP feed)
+  record  DIR   record telemetry into DIR (simulator, UDP, SocketCAN or candump)
   recover DIR   repair torn writes and padding left by a crash
   info    DIR   summarise a recording
-  export  DIR   write records as CSV
+  export  DIR   write records as CSV or candump -L
   replay  DIR   re-emit records at original or scaled speed (CSV or UDP)
 
 record options:
-  --source sim|udp     data source (default sim)
-  --count N            stop after N records (sim default 1000; udp default unlimited)
+  --source sim|udp|can|candump
+                       data source (default sim)
+  --count N            stop after N records (sim default 1000; otherwise unlimited)
   --rate HZ            sim records per second (default 100)
   --seed N             sim random seed (default 1)
   --start-us N         sim first timestamp in us (default: now)
   --realtime           sim: pace output at --rate instead of running flat out
   --port N             udp listen port
-  --channel N          udp channel id stored with each datagram (default 0)
-  --idle-ms N          udp: stop after N ms of silence (default 0 = never)
+  --iface NAME         can: SocketCAN interface, e.g. can0
+  --input FILE|-       candump: log file, or - for stdin
+  --channel N          udp/can/candump channel id stored with each record (default 0)
+  --idle-ms N          udp/can: stop after N ms of silence (default 0 = never)
   --segment-kib N      segment size in KiB (default 16384)
   --sync P             none | every | batch | interval (default batch)
   --batch N            records per sync for 'batch' (default 64)
@@ -70,9 +74,13 @@ export / replay options:
                        relative to the first record
   --channel N          only this channel
   -o FILE              export: write to FILE instead of stdout
+  --format csv|candump export format (default csv)
+  --iface NAME         export --format candump: interface name in each line
+                       (default can0)
   --decode LAYOUT      export: typed columns instead of payload_hex, given as
                        name:type,... (needs --channel); types are little-endian
-                       u8 i8 u16 i16 u32 i32 u64 i64 f32 f64
+                       u8 i8 u16 i16 u32 i32 u64 i64 f32 f64. Not valid with
+                       --format candump
   --speed X|max        replay speed factor (default 1; max = no pacing)
   --udp HOST:PORT      replay: send payloads as UDP datagrams instead of CSV
 )";
@@ -192,8 +200,8 @@ std::uint64_t parse_limit(const Args& args, const std::string& name, std::uint64
 int cmd_record(const std::vector<std::string>& argv) {
   const Args args(argv,
                   {"--source", "--count", "--rate", "--seed", "--start-us", "--port", "--channel",
-                   "--idle-ms", "--segment-kib", "--sync", "--batch", "--interval-ms",
-                   "--max-total-kib", "--max-age-s"},
+                   "--idle-ms", "--iface", "--input", "--segment-kib", "--sync", "--batch",
+                   "--interval-ms", "--max-total-kib", "--max-age-s"},
                   {"--realtime", "--no-prealloc"});
   fdr::WriterConfig config;
   config.dir = args.directory();
@@ -229,11 +237,33 @@ int cmd_record(const std::vector<std::string>& argv) {
     source = std::make_unique<fdr::UdpSource>(
         parse_port(args, "--port"), parse_port(args, "--channel"),
         static_cast<std::uint32_t>(args.u64("--idle-ms", 0)), [] { return g_stop != 0; });
+  } else if (kind == "can") {
+    if (!args.value("--iface")) {
+      throw UsageError("--source can needs --iface");
+    }
+    source = std::make_unique<fdr::CanSource>(
+        args.str("--iface", ""), parse_port(args, "--channel"),
+        static_cast<std::uint32_t>(args.u64("--idle-ms", 0)), [] { return g_stop != 0; });
+  } else if (kind == "candump") {
+    if (!args.value("--input")) {
+      throw UsageError("--source candump needs --input");
+    }
+    source = std::make_unique<fdr::CandumpSource>(args.str("--input", ""),
+                                                  parse_port(args, "--channel"),
+                                                  [] { return g_stop != 0; });
   } else {
-    throw UsageError("--source must be sim or udp");
+    throw UsageError("--source must be sim, udp, can or candump");
   }
-  const std::uint64_t limit = kind == "udp" ? args.u64("--count", 0) : 0;
+  const std::uint64_t limit =
+      (kind == "udp" || kind == "can" || kind == "candump") ? args.u64("--count", 0) : 0;
   const bool realtime = args.has("--realtime") && kind == "sim";
+  const bool can_source = kind == "can" || kind == "candump";
+  fdr::TimestampClamp clamp;
+  if (can_source) {
+    if (const auto newest = writer.last_timestamp_us()) {
+      clamp.seed(*newest);
+    }
+  }
 
   const fdr::RecoveryReport& recovered = writer.recovery();
   if (recovered.truncated_bytes != 0 || recovered.removed_segments != 0 ||
@@ -248,21 +278,32 @@ int cmd_record(const std::vector<std::string>& argv) {
   std::uint64_t first_us = 0;
   std::uint64_t count = 0;
   fdr::Record record;
-  while (g_stop == 0 && (limit == 0 || count < limit) && source->next(record)) {
-    if (count == 0) {
-      first_us = record.timestamp_us;
+  try {
+    while (g_stop == 0 && (limit == 0 || count < limit) && source->next(record)) {
+      if (can_source) {
+        record.timestamp_us = clamp.apply(record.timestamp_us);
+      }
+      if (count == 0) {
+        first_us = record.timestamp_us;
+      }
+      if (realtime) {
+        std::this_thread::sleep_until(wall_start +
+                                      std::chrono::microseconds(record.timestamp_us - first_us));
+      }
+      writer.append(record);
+      ++count;
     }
-    if (realtime) {
-      std::this_thread::sleep_until(wall_start +
-                                    std::chrono::microseconds(record.timestamp_us - first_us));
-    }
-    writer.append(record);
-    ++count;
+  } catch (...) {
+    writer.close();
+    throw;
   }
   writer.close();
   std::cout << "recorded " << count << " records to " << config.dir.string() << " ("
             << writer.stats().segments_created << " new segments, " << writer.stats().bytes
             << " bytes, " << writer.stats().syncs << " syncs)\n";
+  if (can_source) {
+    std::cout << "clamped " << clamp.clamped() << " timestamps\n";
+  }
   if (config.retention.enabled()) {
     std::cout << "retention removed " << writer.stats().segments_removed << " segments ("
               << writer.stats().bytes_removed << " bytes), " << writer.stats().retention_failures
@@ -334,7 +375,15 @@ Selection parse_selection(const Args& args, const fdr::Reader& reader) {
 }
 
 int cmd_export(const std::vector<std::string>& argv) {
-  const Args args(argv, {"--from", "--to", "--channel", "-o", "--decode"}, {});
+  const Args args(argv, {"--from", "--to", "--channel", "-o", "--decode", "--format", "--iface"},
+                  {});
+  const std::string format = args.str("--format", "csv");
+  if (format != "csv" && format != "candump") {
+    throw UsageError("--format must be csv or candump");
+  }
+  if (format == "candump" && args.value("--decode")) {
+    throw UsageError("--format candump cannot be combined with --decode");
+  }
   std::optional<fdr::PayloadLayout> layout;
   if (const auto text = args.value("--decode")) {
     if (!args.value("--channel")) {
@@ -358,7 +407,15 @@ int cmd_export(const std::vector<std::string>& argv) {
   fdr::ReplayOptions options = sel.options;
   options.speed = 0;
   std::size_t n = 0;
-  if (layout) {
+  if (format == "candump") {
+    fdr::CandumpSink sink(out, args.str("--iface", "can0"));
+    n = fdr::replay(reader, sink, options, pacer);
+    if (sink.skipped() != 0) {
+      std::cerr << "warning: " << sink.skipped() << " of " << n
+                << " records are not valid CAN payloads\n";
+    }
+    n = sink.written();
+  } else if (layout) {
     fdr::TypedCsvSink sink(out, *layout);
     n = fdr::replay(reader, sink, options, pacer);
     if (sink.mismatched() != 0) {

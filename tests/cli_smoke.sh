@@ -91,5 +91,60 @@ for bad in "--max-total-kib 0" "--max-total-kib -1" "--max-total-kib 1x" "--max-
   [ ! -e "$work/bad" ] || fail "'$bad' created a recording"
 done
 
+# candump import/export round trip, including a clamped backwards timestamp.
+cat > "$work/can.log" <<'EOF'
+(1700000000.000001) can0 123#DEADBEEF
+(1700000000.000002) can0 00000080#01020304
+(1700000000.000003) can0 123#R
+(1700000000.000004) can0 123#R4
+(1700000000.000005) can0 123##4AABBCC
+(1700000000.000006) can0 123##5AABBCC
+(1700000000.000007) can0 20000004#08000000AABBCCDD
+EOF
+"$fdr" record "$work/can" --source candump --input "$work/can.log" --channel 2 \
+  > "$work/can.rec" || fail "candump import"
+grep -q '^recorded 7 records' "$work/can.rec" || fail "candump import count"
+grep -q '^clamped 0 timestamps$' "$work/can.rec" || fail "candump clamp summary"
+"$fdr" export "$work/can" --format candump --iface can0 --channel 2 > "$work/can.out" \
+  || fail "candump export"
+cmp -s "$work/can.log" "$work/can.out" || fail "candump round trip"
+
+"$fdr" export "$work/can" --channel 2 | grep -q '^timestamp_us,channel,length,payload_hex$' \
+  || fail "default export is no longer CSV"
+
+printf '%s\n' '(1700000000.000010) can0 123#AA' '(1700000000.000005) can0 123#BB' \
+  | "$fdr" record "$work/can-clamp" --source candump --input - \
+  | grep -q '^clamped 1 timestamps$' || fail "candump clamp"
+
+printf '%s\n' '(1700000000.000001) can0 123#AA' 'not a candump line' \
+  > "$work/can-bad.log"
+set +e
+"$fdr" record "$work/can-bad" --source candump --input "$work/can-bad.log" \
+  >"$work/can-bad.out" 2>"$work/can-bad.err"
+status=$?
+set -e
+[ "$status" -eq 1 ] || fail "malformed candump gave exit $status instead of 1"
+grep -q 'candump line 2' "$work/can-bad.err" || fail "malformed candump line number"
+"$fdr" info "$work/can-bad" | grep -q '^records:    1$' || fail "records before malformed line"
+
+set +e
+"$fdr" export "$work/can" --format candump --decode a:u8 --channel 2 >/dev/null 2>&1
+status=$?
+set -e
+[ "$status" -eq 64 ] || fail "candump with --decode gave exit $status instead of 64"
+
+set +e
+"$fdr" record "$work/can-noiface" --source can >/dev/null 2>&1
+status=$?
+set -e
+[ "$status" -eq 64 ] || fail "can without --iface gave exit $status instead of 64"
+
+set +e
+"$fdr" record "$work/can-missing" --source can --iface fdrnocan0 >/dev/null 2>"$work/can-missing.err"
+status=$?
+set -e
+[ "$status" -eq 1 ] || fail "missing CAN interface gave exit $status instead of 1"
+grep -q 'does not exist' "$work/can-missing.err" || fail "missing CAN interface message"
+
 if "$fdr" nonsense 2>/dev/null; then fail "unknown command accepted"; fi
 echo "cli smoke test passed"
